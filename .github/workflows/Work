@@ -1,0 +1,349 @@
+# Write the static frontend files directly to main (for GitHub Pages).
+# Usage:
+# 1) Add this file at .github/workflows/publish_kordot_direct.yml and commit to main.
+# 2) Open Actions → "Publish Kordot static site" → Run workflow → Run.
+# 3) Wait for the job to finish. It will commit frontend files to main.
+# 4) Visit https://<your-username>.github.io (may take ~1 min).
+name: Publish Kordot static site
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Create static frontend files on main
+        env:
+          GIT_AUTHOR_NAME: "github-actions[bot]"
+          GIT_AUTHOR_EMAIL: "github-actions[bot]@users.noreply.github.com"
+        run: |
+          set -euo pipefail
+
+          # Ensure we're on main
+          git checkout main
+
+          mkdir -p assets
+
+          # styles.css
+          cat > assets/styles.css <<'EOF'
+/* Shared Kordot revival styles */
+:root{
+  --brand:#0074BD;
+  --accent:#00843D;
+  --bg:#e3e3e3;
+  --card:#ffffff;
+  --muted:#666;
+  --text:#111;
+  --max-width:1100px;
+  font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+}
+
+html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font-size:15px}
+header{background:var(--brand);color:#fff;padding:10px 20px;display:flex;align-items:center;justify-content:space-between}
+.logo{font-weight:bold;text-transform:uppercase}
+nav a{color:#fff;text-decoration:none;margin:0 12px}
+.wrap{max-width:var(--max-width);margin:28px auto;padding:0 20px}
+.card{background:var(--card);padding:14px;border:1px solid #e6e6e6;border-radius:4px;margin-bottom:12px}
+.btn{background:var(--accent);color:#fff;padding:8px 12px;border-radius:4px;text-decoration:none;font-weight:700}
+.muted{color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+.nav-user{color:#fff;font-weight:600}
+.small{font-size:13px;color:var(--muted)}
+.footer{max-width:var(--max-width);margin:26px auto;text-align:center;color:var(--muted);font-size:12px;padding-bottom:20px}
+@media (max-width:520px){ .wrap{margin:18px}}
+EOF
+
+          # app.js (keeps original behavior; dynamic features need backend)
+          cat > assets/app.js <<'EOF'
+// Lightweight client helper for auth + API calls
+const KORDOT = (function(){
+  const API_BASE = (window.__API_BASE__ || (location.origin.replace(location.port, '') + (location.port ? ':' + location.port : '') )) + '/api';
+  function setToken(token){ localStorage.setItem('kordot_token', token); }
+  function getToken(){ return localStorage.getItem('kordot_token'); }
+  function setUser(user){ localStorage.setItem('kordot_user', JSON.stringify(user)); }
+  function getUser(){ const s = localStorage.getItem('kordot_user'); return s ? JSON.parse(s) : null; }
+  function logout(){ localStorage.removeItem('kordot_token'); localStorage.removeItem('kordot_user'); location.reload(); }
+
+  async function fetchJSON(path, opts = {}) {
+    const headers = opts.headers || {};
+    headers['Content-Type'] = 'application/json';
+    const token = getToken();
+    if (token) headers['Authorization'] = 'Bearer ' + token;
+    const res = await fetch(API_BASE + path, { ...opts, headers });
+    if (!res.ok) {
+      const txt = await res.text().catch(()=>null);
+      let json;
+      try{ json = JSON.parse(txt); }catch(e){ json = { error: txt || res.statusText }; }
+      throw { status: res.status, body: json };
+    }
+    return res.json().catch(()=>null);
+  }
+
+  async function login(usernameOrEmail, password){
+    return fetchJSON('/auth/login', { method:'POST', body: JSON.stringify({ usernameOrEmail, password }) });
+  }
+  async function signup(username, email, password){
+    return fetchJSON('/auth/signup', { method:'POST', body: JSON.stringify({ username, email, password }) });
+  }
+
+  function wireLoginForm(formId){
+    const f = document.getElementById(formId);
+    if(!f) return;
+    f.addEventListener('submit', async (e)=>{
+      e.preventDefault();
+      const data = new FormData(f);
+      const userOrEmail = data.get('username') || data.get('usernameOrEmail');
+      const password = data.get('password');
+      try{
+        const res = await login(userOrEmail, password);
+        setToken(res.token);
+        setUser(res.user);
+        alert('Logged in as ' + res.user.username);
+        location.href = 'profile.html';
+      }catch(err){
+        alert(err.body?.error || (err.body||err).error || 'Login failed');
+      }
+    });
+  }
+
+  function wireSignupForm(formId){
+    const f = document.getElementById(formId);
+    if(!f) return;
+    f.addEventListener('submit', async (e)=>{
+      e.preventDefault();
+      const data = new FormData(f);
+      const username = data.get('username');
+      const email = data.get('email');
+      const password = data.get('password');
+      try{
+        const res = await signup(username, email, password);
+        setToken(res.token);
+        setUser(res.user);
+        alert('Account created: ' + res.user.username);
+        location.href = 'profile.html';
+      }catch(err){
+        alert(err.body?.error || 'Signup failed');
+      }
+    });
+  }
+
+  function decorateNav(){
+    const navUser = document.getElementById('nav-user');
+    if(!navUser) return;
+    const user = getUser();
+    if(user){
+      navUser.innerHTML = `Hello, <strong>${user.username}</strong> • <a href="profile.html" style="color:#fff">Profile</a> • <a href="#" id="logout-link" style="color:#fff">Logout</a>`;
+      const lg = document.getElementById('logout-link');
+      if(lg) lg.addEventListener('click', (e)=>{ e.preventDefault(); logout(); });
+    } else {
+      navUser.innerHTML = `<a href="login.html" style="color:#fff">Log in</a>`;
+    }
+  }
+
+  return {
+    fetchJSON, login, signup, setToken, getToken, setUser, getUser, logout, wireLoginForm, wireSignupForm, decorateNav
+  };
+})();
+
+document.addEventListener('DOMContentLoaded', ()=> {
+  if(typeof KORDOT !== 'undefined' && KORDOT.decorateNav) {
+    KORDOT.decorateNav();
+  }
+});
+EOF
+
+          # index.html (simple home)
+          cat > index.html <<'EOF'
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Kordot Revival — Home</title>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header>
+    <div class="logo">KORDOT</div>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="games.html">Games</a>
+      <a href="profile.html">Profile</a>
+    </nav>
+    <div id="nav-user" class="nav-user"></div>
+  </header>
+
+  <main class="wrap">
+    <div class="card">
+      <h1>Welcome to the Kordot Revival</h1>
+      <p class="muted">Static demo site published to GitHub Pages. Some dynamic features require a backend to function.</p>
+      <p>Try logging in as <strong>guest</strong> with password <code>password</code> once backend is deployed.</p>
+    </div>
+
+    <div class="card">
+      <h2>Featured Games</h2>
+      <div id="featured" class="grid"></div>
+    </div>
+  </main>
+
+  <footer class="footer">&copy; 2026 Kordot Revival — Fan-made demo</footer>
+
+  <script src="assets/app.js"></script>
+  <script>
+    // This site is published as static pages. Dynamic APIs will be available after backend deployment.
+    // If you later deploy a backend, set window.__API_BASE__ before assets/app.js to point to it.
+
+    // Populate featured with static demo tiles to avoid empty UI
+    document.addEventListener('DOMContentLoaded', () => {
+      const demo = [
+        { title: 'Adventure Isles', description: 'Explore islands and find treasures.' },
+        { title: 'Obby Challenge', description: 'Classic obstacle course challenge.' },
+        { title: 'Tycoon Empire', description: 'Build your tycoon business.' }
+      ];
+      const el = document.getElementById('featured');
+      if (el) el.innerHTML = demo.map(g => `
+        <div class="card"><h3>${g.title}</h3><p class="muted">${g.description}</p><p><a class="btn" href="games.html">Play</a></p></div>
+      `).join('');
+    });
+  </script>
+</body>
+</html>
+EOF
+
+          # login.html (static form; won't work without backend)
+          cat > login.html <<'EOF'
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Login - Kordot</title>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header>
+    <div class="logo">KORDOT</div>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="signup.html">Sign Up</a>
+    </nav>
+    <div id="nav-user" class="nav-user"></div>
+  </header>
+
+  <main class="wrap">
+    <div class="card">
+      <h1>Log In</h1>
+      <form id="login-form">
+        <label>Username or Email
+          <input name="usernameOrEmail" type="text" required>
+        </label>
+        <label>Password
+          <input name="password" type="password" required>
+        </label>
+        <p><button class="btn" type="submit">Log In</button></p>
+      </form>
+      <p class="small muted">Note: login requires the backend and will not succeed until it is deployed.</p>
+    </div>
+  </main>
+
+  <footer class="footer">&copy; 2026 Kordot Revival</footer>
+
+  <script src="assets/app.js"></script>
+  <script> KORDOT.wireLoginForm('login-form'); </script>
+</body>
+</html>
+EOF
+
+          # games.html
+          cat > games.html <<'EOF'
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Games - Kordot</title>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header>
+    <div class="logo">KORDOT</div>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="games.html">Games</a>
+    </nav>
+    <div id="nav-user" class="nav-user"></div>
+  </header>
+
+  <main class="wrap">
+    <h1>Games</h1>
+    <div id="games-grid" class="grid"></div>
+  </main>
+
+  <footer class="footer">&copy; 2026 Kordot Revival</footer>
+
+  <script src="assets/app.js"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', ()=>{
+      const demo = [
+        { title: 'Adventure Isles', description: 'Explore islands and find treasures.' },
+        { title: 'Obby Challenge', description: 'Classic obstacle course challenge.' },
+        { title: 'Tycoon Empire', description: 'Build your tycoon business.' }
+      ];
+      const grid = document.getElementById('games-grid');
+      if (grid) grid.innerHTML = demo.map(g => `<div class="card"><h3>${g.title}</h3><p class="muted">${g.description}</p></div>`).join('');
+    });
+  </script>
+</body>
+</html>
+EOF
+
+          # profile.html (static placeholder)
+          cat > profile.html <<'EOF'
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Profile - Kordot</title>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <header>
+    <div class="logo">KORDOT</div>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="games.html">Games</a>
+    </nav>
+    <div id="nav-user" class="nav-user"></div>
+  </header>
+
+  <main class="wrap">
+    <div class="card">
+      <h1>Profile</h1>
+      <p class="muted">Profile pages require the backend to show real data. This is a static placeholder.</p>
+    </div>
+  </main>
+
+  <footer class="footer">&copy; 2026 Kordot Revival</footer>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>
+EOF
+
+          # Commit files to main
+          git add index.html login.html signup.html games.html profile.html assets/styles.css assets/app.js
+          git commit -m "Publish static Kordot frontend for GitHub Pages"
+          git push origin main
+
+          echo "Static frontend files committed to main."
